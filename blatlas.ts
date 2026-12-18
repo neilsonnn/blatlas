@@ -9,14 +9,30 @@ import {
   type TaskAsset,
   type WorldLabsClient,
 } from "@worldlabsai/client";
-import { estimate, place } from "./camera";
+import {
+  aim,
+  calibration,
+  checkPlacement,
+  estimate,
+  place,
+  plan,
+  suggest,
+  type Shot,
+} from "./camera";
 
 const defaultPrompt = "4K footage, ultra-sharp, CGI";
-const usage = `bun run blatlas FRONT [BACK] [--out DIR] [--prompt TEXT]
+const usage = `Generate the missing views of one scene from one or two opposing photos.
 
-Supply one photo or two opposing photos in front/back order.
---out, -o     New output directory (default: out)
---prompt, -p  Atlas caption prompt (default: ${defaultPrompt})
+bun run blatlas FRONT [BACK] [--out DIR] [--prompt TEXT] [--shots FILE]
+bun run blatlas FRONT [BACK] --plan --out DIR
+bun run blatlas --render DIR [--shots FILE]
+
+--out, -o     New scene directory (default: out)
+--prompt, -p  Caption prompt (default: ${defaultPrompt})
+--plan        Pause after placing sources and writing editable shots.json
+--render      Render from a prepared directory without repeating input jobs
+--shots       JSON array of {slug, position, target, fov?} in world coordinates
+--depth       Request generated depth in addition to RGB (off by default)
 
 Requires WLT_API_KEY. Sends images to World Labs Atlas and uses credits.`;
 
@@ -75,23 +91,14 @@ async function download(client: WorldLabsClient, asset: TaskAsset) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function main() {
-  const { values, positionals: files } = parseArgs({
-    args: Bun.argv.slice(2),
-    allowPositionals: true,
-    options: {
-      help: { type: "boolean", short: "h" },
-      out: { type: "string", short: "o" },
-      prompt: { type: "string", short: "p" },
-    },
-  });
-  if (values.help) return console.log(usage);
-  if (files.length < 1 || files.length > 2) throw new Error(usage);
-  const prompt = values.prompt?.trim() || defaultPrompt;
-  const out = resolve(values.out ?? "out");
-  const apiKey = process.env.WLT_API_KEY?.trim();
-  if (!apiKey) throw new Error("Set WLT_API_KEY in your environment or .env");
-  const client = createClient({ apiKey });
+const json = (value: unknown) => JSON.stringify(value, null, 2) + "\n";
+
+async function initialize(
+  client: WorldLabsClient,
+  files: string[],
+  out: string,
+  prompt: string,
+) {
   const inputs = await Promise.all(files.map(prepare));
   if (
     inputs.length === 2 &&
@@ -100,6 +107,7 @@ async function main() {
     throw new Error("Front and back must be different views");
   await mkdir(dirname(out), { recursive: true });
   await mkdir(out);
+  await mkdir(join(out, ".context"));
 
   // Use the same pixels for the shared caption and each independent pose.
   const caption = finish(
@@ -112,14 +120,14 @@ async function main() {
       { wait: true },
     ),
   );
-  const poses = inputs.map(async ({ frame, targetResolution }, i) => {
+  const poses = inputs.map(async ({ frame }, i) => {
     const side = i === 0 ? "front" : "back";
     const response = await finish(
       client,
       client.tasks.images2PosedRGBD(
         {
           frames: [frame],
-          targetResolution,
+          targetResolution: inputs[0].targetResolution,
           canonicalizeToFirstFrame: false,
           base64Outputs: true,
         },
@@ -130,10 +138,9 @@ async function main() {
     if (!result?.depth?.depthAsset)
       throw new Error("Missing " + side + " depth");
     const { imageAsset, camera, depth } = result;
-    const [rgb, exr, confidence] = await Promise.all([
+    const [rgb, exr] = await Promise.all([
       download(client, imageAsset),
       download(client, depth.depthAsset),
-      depth.confidenceAsset && download(client, depth.confidenceAsset),
     ]);
     const solve = estimate(camera, new Uint8Array(exr).buffer, i === 1);
     const image = await loadImage(rgb);
@@ -145,16 +152,10 @@ async function main() {
     canvas
       .getContext("2d")
       .drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
-    const paths = {
-      image: side + ".png",
-      depth: side + ".exr",
-      confidence: confidence ? side + "-confidence.png" : undefined,
-    };
-    await Bun.write(join(out, paths.image), await canvas.encode("png"));
-    await Bun.write(join(out, paths.depth), exr);
-    if (confidence && paths.confidence)
-      await Bun.write(join(out, paths.confidence), confidence);
-    return { side, paths, solve };
+    const imagePath = side + ".png";
+    await Bun.write(join(out, imagePath), await canvas.encode("png"));
+    await Bun.write(join(out, ".context", side + ".exr"), exr);
+    return { side, image: imagePath, solve };
   });
   const [text, posed] = await Promise.all([caption, Promise.all(poses)]);
   if (
@@ -164,24 +165,202 @@ async function main() {
   )
     throw new Error("Incomplete Atlas caption");
   const cameras = place(posed.map((p) => p.solve));
-  const views = posed.map(({ side, paths }, i) => ({
+  const references = posed.map(({ side, image }, i) => ({
     side,
-    ...paths,
+    image,
     caption: text.frames[i].caption,
     ...cameras[i],
   }));
-  const scene = join(out, "scene.json");
-  await Bun.write(
-    scene,
-    JSON.stringify(
-      { prompt, enhancedPrompt: text.enhancedPrompt, views },
-      null,
-      2,
-    ) + "\n",
+  checkPlacement(references);
+  return {
+    prompt,
+    enhancedPrompt: text.enhancedPrompt,
+    references,
+    views: [] as View[],
+  };
+}
+
+type Scene = Awaited<ReturnType<typeof initialize>>;
+type View = ReturnType<typeof calibration> &
+  Shot & { image: string; depth?: string; zMin?: number; zMax?: number };
+
+async function render(
+  client: WorldLabsClient,
+  out: string,
+  scene: Scene,
+  shots: Shot[],
+  returnDepth: boolean,
+) {
+  const { references, enhancedPrompt } = scene;
+  checkPlacement(references);
+  const targetCameras = aim(references, shots);
+  const { width, height } = references[0].atlasCamera.intrinsics;
+  if (!enhancedPrompt?.trim()) throw new Error("Missing shared scene caption");
+  if (
+    references.some(
+      ({ atlasCamera: c }) =>
+        c.intrinsics.width !== width || c.intrinsics.height !== height,
+    )
+  )
+    throw new Error("All input cameras must share a grid");
+  if (
+    returnDepth &&
+    new Set(
+      [...references.map((r) => r.atlasCamera), ...targetCameras].map((c) =>
+        c.extrinsics.position.join(","),
+      ),
+    ).size === 1
+  )
+    throw new Error("Depth requires at least one translated camera");
+  for (const { slug } of shots) {
+    if (
+      scene.views.some((v) => v.slug === slug) ||
+      (await Bun.file(join(out, slug + ".png")).exists())
+    )
+      throw new Error(
+        slug + " already exists. Submit only missing shots with new names.",
+      );
+  }
+
+  // Depth belongs to the input geometry even for RGB-only generation.
+  const inline = async (path: string, type: string) => ({
+    base64:
+      "data:image/" +
+      type +
+      ";base64," +
+      (await readFile(join(out, path))).toString("base64"),
+  });
+  const contextFrames = await Promise.all(
+    references.map(async (ref, i) => {
+      const side = i === 0 ? "front" : "back";
+      return {
+        camera: ref.atlasCamera,
+        imageAsset: await inline(side + ".png", "png"),
+        depth: {
+          depthAsset: await inline(".context/" + side + ".exr", "x-exr"),
+        },
+      };
+    }),
   );
-  console.log(
-    JSON.stringify({ scene, images: views.map((v) => join(out, v.image)) }),
+
+  // One batch lets Atlas decide what fills unseen space jointly across cameras.
+  const response = await finish(
+    client,
+    client.tasks.atlasGenerate(
+      {
+        contextFrames,
+        targetCameras,
+        prompt: enhancedPrompt,
+        enhancePrompt: false,
+        returnDepth,
+        modelParameters: { seed: 42 },
+      },
+      { wait: true },
+    ),
   );
+  const frames = response.frames;
+  if (!frames || frames.length !== shots.length)
+    throw new Error("Atlas did not return the requested number of views");
+
+  const views = await Promise.all(
+    frames.map(async (frame, i) => {
+      const shot = shots[i];
+      const view: View = {
+        ...shot,
+        image: shot.slug + ".png",
+        ...calibration(frame.camera),
+      };
+      const rgb = await loadImage(await download(client, frame.imageAsset));
+      if (rgb.width !== width || rgb.height !== height)
+        throw new Error(shot.slug + " does not match the requested image grid");
+      const canvas = createCanvas(width, height);
+      canvas.getContext("2d").drawImage(rgb, 0, 0);
+      await Bun.write(join(out, view.image), await canvas.encode("png"));
+      if (returnDepth) {
+        const depth = frame.depth;
+        if (!depth) throw new Error("Atlas returned no depth for " + shot.slug);
+        const log = "logDepthAsset" in depth;
+        view.depth = "depth/" + shot.slug + (log ? ".png" : ".exr");
+        if (log) {
+          view.zMin = depth.zMin;
+          view.zMax = depth.zMax;
+        }
+        await Bun.write(
+          join(out, view.depth),
+          await download(client, log ? depth.logDepthAsset : depth.depthAsset),
+        );
+      }
+      return view;
+    }),
+  );
+  scene.views.push(...views);
+  return views.map((v) => join(out, v.image));
+}
+
+async function main() {
+  const { values, positionals: files } = parseArgs({
+    args: Bun.argv.slice(2),
+    allowPositionals: true,
+    options: {
+      help: { type: "boolean", short: "h" },
+      out: { type: "string", short: "o" },
+      prompt: { type: "string", short: "p" },
+      plan: { type: "boolean" },
+      render: { type: "string" },
+      shots: { type: "string" },
+      depth: { type: "boolean" },
+    },
+  });
+  if (values.help) return console.log(usage);
+  const resume = values.render !== undefined;
+  if (
+    resume
+      ? files.length ||
+        values.out ||
+        values.plan ||
+        values.prompt !== undefined ||
+        !values.render
+      : files.length < 1 || files.length > 2
+  )
+    throw new Error(usage);
+  if (values.plan && values.depth)
+    throw new Error("Pass --depth with --render");
+  const out = resolve(values.render ?? values.out ?? "out");
+  const manifest = join(out, "scene.json");
+  const shotFile = join(out, "shots.json");
+  const requested = values.shots
+    ? plan(await Bun.file(values.shots).json())
+    : undefined;
+  const apiKey = process.env.WLT_API_KEY?.trim();
+  if (!apiKey) throw new Error("Set WLT_API_KEY in your environment or .env");
+  const client = createClient({ apiKey });
+  const scene: Scene = resume
+    ? await Bun.file(manifest).json()
+    : await initialize(
+        client,
+        files,
+        out,
+        values.prompt?.trim() || defaultPrompt,
+      );
+  const shots =
+    requested ??
+    plan(resume ? await Bun.file(shotFile).json() : suggest(scene.references));
+  if (!resume) {
+    await Bun.write(manifest, json(scene));
+    await Bun.write(shotFile, json(shots));
+  }
+  if (values.plan)
+    return console.log(
+      JSON.stringify({
+        scene: manifest,
+        shots: shotFile,
+        next: "--render",
+        directory: out,
+      }),
+    );
+  const images = await render(client, out, scene, shots, values.depth ?? false);
+  await Bun.write(manifest, json(scene));
+  console.log(JSON.stringify({ scene: manifest, images }));
 }
 
 main().catch((error) => {

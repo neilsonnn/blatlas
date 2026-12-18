@@ -1,7 +1,7 @@
 {
   "name": "blatlas",
-  "version": "0.1.0",
-  "description": "Headless Atlas reference images, captions, camera poses and depth for Blender and Three.js.",
+  "version": "0.2.0",
+  "description": "Render the missing views of one scene from one or two photos with World Labs Atlas.",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {

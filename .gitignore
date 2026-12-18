@@ -8,3 +8,5 @@ out/
 *.webp
 *.exr
 scene.json
+shots.json
+.context/

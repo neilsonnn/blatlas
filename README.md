@@ -1,49 +1,67 @@
 # blatlas
 
-Turn one photo or two opposing photos into camera-matched reference images for Blender and Three.js. Runs from a terminal with Bun, TypeScript and World Labs Atlas. No editor or local server.
+**Give it one photo or two opposing photos. Get the rest of the scene as new images.**
 
-## Give this to an agent
+blatlas uses World Labs Atlas to render a set of related camera angles for Blender, Three.js or visual reference. It runs headlessly with Bun and TypeScript. No editor or server.
 
-> Clone https://github.com/neilsonnn/blatlas and follow SKILL.md. Use my attached images in front/back order. Return the reference PNGs and the path to scene.json.
+## Give this to your agent
+
+> Clone https://github.com/neilsonnn/blatlas and follow SKILL.md. Use my attached photo(s) to render the missing views of one cohesive scene. Choose cameras for the actual space, check the resulting images together, and show me the new views. Keep depth off.
 
 ## Run it yourself
 
-Install [Bun](https://bun.sh) and set `WLT_API_KEY` in your shell or a local `.env` using a [World Labs API key](https://atlas.worldlabs.ai/api-keys). Each run sends the photos to Atlas and uses credits for one shared caption and one pose estimate per image.
+Install [Bun](https://bun.sh) and set `WLT_API_KEY` in your shell or a local `.env` using a [World Labs API key](https://atlas.worldlabs.ai/api-keys). Each run sends images to Atlas and uses credits for a shared caption, one pose estimate per photo and the requested new views.
 
 ```sh
 git clone https://github.com/neilsonnn/blatlas
 cd blatlas
 bun install --frozen-lockfile
-bun run blatlas front.jpg
+bun run blatlas front.jpg --out room
 ```
 
-For two views and a custom caption prompt, run
+With one photo, the default plan renders a wider shot, a reverse angle, both flanks and a view looking back at the foreground. With an opposing pair, it bridges the two missing sides and looks back at each foreground. Use two photos facing opposite directions in the same space with no overlapping visible surfaces.
 
 ```sh
 bun run blatlas front.jpg back.jpg --out kitchen --prompt "Soft morning light"
 ```
 
-- The first image is the front. The optional second image should face the opposite way with no shared landmarks. One input produces one view.
-- `--prompt` (`-p`) replaces the default **4K footage, ultra-sharp, CGI**. This text guides captioning. Image size follows the [Atlas depth grid](https://docs.atlas.worldlabs.ai/images-to-posed-images), which may crop the edges.
-- `--out` (`-o`) selects a new folder. The default is `out/`. Existing folders are never overwritten.
-- `--help` (`-h`) prints usage. Successful runs print JSON with absolute `scene` and `images` paths on stdout. Operation IDs go to stderr.
+The CLI places the inputs, checks that opposing depth bounds are separate, and sends all target cameras to [Atlas together](https://docs.atlas.worldlabs.ai/build-a-scene) with one shared scene description. Unseen areas are inferred. Check consistency before relying on them.
 
-## What you get
+## Direct the cameras
 
-| File | Contents |
+For a scene-specific plan, use the [agent skill](SKILL.md) or edit the shots yourself.
+
+```sh
+bun run blatlas front.jpg --plan --out studio
+# Adapt studio/shots.json using the placed cameras and landmarks in studio/scene.json
+bun run blatlas --render studio
+```
+
+Each shot has a unique name, a position and a target in Y-up world coordinates. The front looks down −Z. The lens defaults to the average vertical field of view of the inputs.
+
+```json
+[
+  {"slug":"left-counter","position":[1,1.6,-2],"target":[-2,1,-3]},
+  {"slug":"sofa-back","position":[-1,1.6,-4],"target":[0,0.9,-2]}
+]
+```
+
+| Option | Effect |
 | --- | --- |
-| `front.png`, optional `back.png` | Reference images aligned to the camera and depth grid |
-| `front.exr`, optional `back.exr` | Linear camera-space depth in world units |
-| `*-confidence.png` | Per-pixel confidence when Atlas supplies it |
-| `scene.json` | User prompt, enhanced prompt and ordered views with captions, relative paths, camera calibration, vertical FOV, transforms and depth bounds |
+| `--out DIR` | Create a new output folder, default `out/` |
+| `--prompt TEXT` | Replace the default caption prompt **4K footage, ultra-sharp, CGI** |
+| `--plan` | Pause before rendering to edit `shots.json` |
+| `--render DIR` | Render a prepared scene without repeating caption or pose jobs |
+| `--shots FILE` | Use a custom JSON array of 1–10 aims. Optional `fov` is vertical degrees. Use fresh names to add missing views |
+| `--depth` | Opt into depth for generated views. **Off by default** |
 
-Atlas estimates each pose independently while captioning runs. For a pair, blatlas turns the back camera 180° and uses the nearest depth on each side to estimate spacing. Treat the distance between cameras as approximate.
+## Output
 
-Use `views[i].atlasCamera.intrinsics` for the image dimensions and pixel calibration. The raw Atlas pose is local to each solve. Use the placed camera-to-world matrices for the pair.
+- **New PNGs** named after each shot. Stdout lists their absolute paths in `images` and the manifest path in `scene`. Operation IDs go to stderr.
+- **`scene.json`** separates generated `views` from input `references`. Each camera includes pixel intrinsics, vertical FOV, a Blender Z-up matrix in rows and a Three.js Y-up matrix in column-major order. Both look along local −Z.
+- **`shots.json`** contains the initial plan. `front.png`, optional `back.png` and `.context/` hold the aligned sources and [required input depth](https://docs.atlas.worldlabs.ai/atlas-generate) for future renders.
+- **`depth/`** appears only with `--depth`. It holds linear EXR or inverted log-depth PNG with `zMin` and `zMax` in the manifest.
 
-- **Blender** uses Z up. Assign `camera.matrix_world = mathutils.Matrix(view["blenderMatrixWorld"])`. For horizontal sensor fit, set the lens in mm to `sensor_width * fx / width`.
-- **Three.js** uses Y up. Load `view.threeMatrixWorld` with `new THREE.Matrix4().fromArray(...)`. Use `verticalFovDegrees` and `width / height` for a centered perspective camera. Bounds are in this coordinate system.
+The 4K wording guides captioning. Pixel size follows the closest supported Atlas grid for the front image. Both sources use that grid and may be center-cropped.
 
-Both cameras look along local −Z. Preserve `cx` and `cy` for off-center projections.
-
-[Apache-2.0](LICENSE). Based on the reference workflow in [image-to-world](https://github.com/neilsonnn/image-to-world).
+[Apache-2.0](LICENSE). Camera placement and coverage planning adapted from [image-to-world](https://github.com/neilsonnn/image-to-world).
