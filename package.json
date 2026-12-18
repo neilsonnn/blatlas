@@ -1,0 +1,24 @@
+{
+  "name": "blatlas",
+  "version": "0.1.0",
+  "description": "Headless Atlas reference images, captions, camera poses and depth for Blender and Three.js.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "blatlas": "./blatlas.ts"
+  },
+  "scripts": {
+    "blatlas": "bun ./blatlas.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.0.9",
+    "@worldlabsai/client": "0.8.0",
+    "three": "0.183.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.10",
+    "@types/three": "^0.183.0",
+    "typescript": "^5.9.3"
+  }
+}
