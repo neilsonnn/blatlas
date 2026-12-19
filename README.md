@@ -4,13 +4,11 @@
 
 blatlas uses World Labs Atlas to render a set of related camera angles for Blender, Three.js or visual reference. It runs headlessly with Bun and TypeScript. No editor or server.
 
-## Give this to your agent
-
-> Clone https://github.com/neilsonnn/blatlas and follow SKILL.md. Use my attached photo(s) to render the missing views of one cohesive scene. Choose cameras for the actual space, check the resulting images together, and show me the new views. Keep depth off.
+The [agent skill](SKILL.md) walks through camera placement, rendering and visual review.
 
 ## Run it yourself
 
-Install [Bun](https://bun.sh) and set `WLT_API_KEY` in your shell or a local `.env` using a [World Labs API key](https://atlas.worldlabs.ai/api-keys). Each run sends images to Atlas and uses credits for a shared caption, one pose estimate per photo and the requested new views.
+Install [Bun](https://bun.sh) and set `WLT_API_KEY` in your shell or a local `.env` using a [World Labs API key](https://atlas.worldlabs.ai/api-keys). The CLI sends your photos to Atlas for captioning, camera estimation and rendering.
 
 ```sh
 git clone https://github.com/neilsonnn/blatlas
@@ -22,10 +20,14 @@ bun run blatlas front.jpg --out room
 With one photo, the default plan renders a wider shot, a reverse angle, both flanks and a view looking back at the foreground. With an opposing pair, it bridges the two missing sides and looks back at each foreground. Use two photos facing opposite directions in the same space with no overlapping visible surfaces.
 
 ```sh
-bun run blatlas front.jpg back.jpg --out kitchen --prompt "Soft morning light"
+bun run blatlas front.jpg back.jpg --out kitchen
 ```
 
 The CLI places the inputs, checks that opposing depth bounds are separate, and sends all target cameras to [Atlas together](https://docs.atlas.worldlabs.ai/build-a-scene) with one shared scene description. Unseen areas are inferred. Check consistency before relying on them.
+
+## Caption prompt
+
+Only use `--prompt` to add specific objects to the scene. It replaces the entire default prompt. **We strongly recommend keeping the exact phrase `4K footage, ultra-sharp, CGI` and appending the objects you want to add.**
 
 ## Direct the cameras
 
@@ -49,7 +51,7 @@ Each shot has a unique name, a position and a target in Y-up world coordinates. 
 | Option | Effect |
 | --- | --- |
 | `--out DIR` | Create a new output folder, default `out/` |
-| `--prompt TEXT` | Replace the default caption prompt **4K footage, ultra-sharp, CGI** |
+| `--prompt TEXT` | Override the [caption prompt](#caption-prompt) only to add specific objects |
 | `--plan` | Pause before rendering to edit `shots.json` |
 | `--render DIR` | Render a prepared scene without repeating caption or pose jobs |
 | `--shots FILE` | Use a custom JSON array of 1–10 aims. Optional `fov` is vertical degrees. Use fresh names to add missing views |
@@ -64,4 +66,4 @@ Each shot has a unique name, a position and a target in Y-up world coordinates. 
 
 The 4K wording guides captioning. Pixel size follows the closest supported Atlas grid for the front image. Both sources use that grid and may be center-cropped.
 
-[Apache-2.0](LICENSE). Camera placement and coverage planning adapted from [image-to-world](https://github.com/neilsonnn/image-to-world).
+[MIT License](LICENSE)

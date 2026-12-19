@@ -44,7 +44,7 @@ export function calibration(camera: PinholeCamera) {
   };
 }
 
-// Match image-to-world's independent, ground-aligned front/back captures.
+// Solve opposing views independently and preserve each camera's height.
 export function estimate(
   camera: PinholeCamera,
   depth: ArrayBuffer,

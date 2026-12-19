@@ -28,13 +28,14 @@ bun run blatlas FRONT [BACK] --plan --out DIR
 bun run blatlas --render DIR [--shots FILE]
 
 --out, -o     New scene directory (default: out)
---prompt, -p  Caption prompt (default: ${defaultPrompt})
+--prompt, -p  Override only to add specific objects. We strongly recommend
+              keeping "${defaultPrompt}" and appending the objects.
 --plan        Pause after placing sources and writing editable shots.json
 --render      Render from a prepared directory without repeating input jobs
 --shots       JSON array of {slug, position, target, fov?} in world coordinates
 --depth       Request generated depth in addition to RGB (off by default)
 
-Requires WLT_API_KEY. Sends images to World Labs Atlas and uses credits.`;
+Requires WLT_API_KEY. Sends images to World Labs Atlas.`;
 
 async function prepare(path: string) {
   const image = await loadImage(await readFile(path));
